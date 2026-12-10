@@ -21,6 +21,7 @@ dependencies = [
     "numpy",
     "plotly>=6",
     "pyyaml>=6.0",
+    "vivarium-workbench",  # onboarded to the workbench; provides vivarium-workbench-publish
 ]
 
 [project.optional-dependencies]
@@ -30,6 +31,21 @@ dev = ["pytest", "pyyaml", "jsonschema", "jinja2"]
 [project.urls]
 Homepage = "https://github.com/vivarium-collective/viva-iirabm"
 Issues = "https://github.com/vivarium-collective/viva-iirabm/issues"
+
+# Ecosystem framework packages ship only placeholder registry entries on PyPI;
+# resolve them from git so `uv sync` / `uv pip install` works.
+[tool.uv.sources]
+vivarium-workbench = { git = "https://github.com/vivarium-collective/vivarium-workbench.git", branch = "main" }
+viva-discovery-engine = { git = "https://github.com/vivarium-collective/discovery-engine.git", branch = "main" }
+viva-superpowers = { git = "https://github.com/vivarium-collective/viva-superpowers.git", branch = "main" }
+
+[tool.uv]
+# vivarium-workbench caps viva-discovery-engine by semver policy; resolve DE from
+# git main so this workspace tracks the current engine (matches the other viva
+# workspaces).
+override-dependencies = [
+    "viva-discovery-engine @ git+https://github.com/vivarium-collective/discovery-engine.git@main",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["viva_iirabm"]
