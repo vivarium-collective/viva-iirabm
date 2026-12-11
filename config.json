@@ -1,6 +1,6 @@
 {
   "mode": "snapshot",
   "repo": "https://github.com/vivarium-collective/viva-iirabm",
-  "commit": "dd6974d375716d9e66addac82f52d45cfc29215c",
-  "generated_from_ref": "chore/migrate-reusable-workflows"
+  "commit": "9f1b620183a0ce6922f736f72f2b241796726f17",
+  "generated_from_ref": "main"
 }
