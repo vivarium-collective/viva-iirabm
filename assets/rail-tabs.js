@@ -11,7 +11,9 @@
 //             (A tab may have one, the other, or — e.g. studies — both. A tab with
 //              neither for a mode has that representation BUILT by the controller.)
 //   railSel   CSS selector for the rail <a> entry (launcher).
-//   defaultMode  'page' (WORKSPACE pages) or 'dock' (STUDY TOOLS) — today's layout.
+//   defaultMode  'page' (PERSPECTIVES pages, group id "workspace") or 'dock'
+//             (VIEWS, group id "study-tools") — today's layout. The group ids are
+//             unchanged; only the rail LABELS are PERSPECTIVES / VIEWS now.
 //   allowedModes subset of ['page','dock','window']; an empty override store ⇒
 //             every tab sits at its defaultMode ⇒ the rail is unchanged from today.
 (function (global) {
@@ -21,7 +23,7 @@
   var ALL = ['page', 'dock', 'window'];
 
   var TABS = [
-    // ── WORKSPACE pages (data-page links → center #page-* sections) ──────────────
+    // ── PERSPECTIVES — full-window pages (data-page links → center #page-* sections) ──
     { id: 'investigations', group: W, pageSel: '#page-investigations', panelSel: null,
       railSel: '.viv-rail-link[data-page="investigations"]', label: 'Investigate',
       defaultMode: 'page', allowedModes: ALL },
@@ -46,16 +48,27 @@
       railSel: '#rail-search', label: 'Search',
       defaultMode: 'page', allowedModes: ['page'] },
 
-    // ── STUDY TOOLS (toggles → VivPanelDock panels) ─────────────────────────────
+    // ── VIEWS (toggles → VivPanelDock panels; per-perspective open-set) ─────────
     // studies has BOTH a #page-studies section and a #viv-studies-panel panel today.
     { id: 'studies', group: S, pageSel: '#page-studies', panelSel: '#viv-studies-panel',
       railSel: '#viv-studies-toggle', label: 'Studies',
       defaultMode: 'dock', allowedModes: ALL },
-    { id: 'cycle', group: S, pageSel: null, panelSel: '#viv-cycle-panel',
-      railSel: '#viv-cycle-toggle', label: 'Discovery',
+    // study — the SINGLE open study (an iframe of /studies/<name>). Its own rail
+    // tab, paired with Studies (the browser). Dual-rep: a #page-study center page
+    // and the #viv-study-panel dock; study-panel.js owns the open/retarget logic.
+    { id: 'study', group: S, pageSel: '#page-study', panelSel: '#viv-study-panel',
+      railSel: '#viv-study-toggle', label: 'Study',
+      defaultMode: 'dock', allowedModes: ALL },
+    // graph — the investigation study DAG, extracted from the detail into its own
+    // dockable panel (graph-panel.js reparents #investigation-dag-fs into it).
+    { id: 'graph', group: S, pageSel: null, panelSel: '#viv-graph-panel',
+      railSel: '#viv-graph-toggle', label: 'Graph',
       defaultMode: 'dock', allowedModes: ALL },
     { id: 'registry', group: S, pageSel: null, panelSel: '#viv-registry-panel',
       railSel: '#viv-registry-toggle', label: 'Registry',
+      defaultMode: 'dock', allowedModes: ALL },
+    { id: 'cycle', group: S, pageSel: null, panelSel: '#viv-cycle-panel',
+      railSel: '#viv-cycle-toggle', label: 'Discovery',
       defaultMode: 'dock', allowedModes: ALL },
     { id: 'chat', group: S, pageSel: null, panelSel: '#viv-ai-panel',
       railSel: '#viv-ai-toggle', label: 'Chat',

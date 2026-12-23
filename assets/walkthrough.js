@@ -35,6 +35,38 @@
     return fetch(_api(path), opts);
   }
 
+  // Acceptance-criteria authoring (#1618): declare/remove an investigation's
+  // acceptance_criteria[] from the Background brief. Inline onsubmit/onclick
+  // resolve against global scope, so these live on window. Each posts to the
+  // add/delete route and reloads so the server-rendered brief refreshes.
+  window._submitInvAcceptanceCriterionAdd = function (form, slug) {
+    var status = form.parentNode.querySelector('.inv-ac-add-status');
+    var statement = (form.statement && form.statement.value || '').trim();
+    if (!statement) { if (status) status.textContent = 'Statement required.'; return false; }
+    if (status) status.textContent = 'Declaring…';
+    apiFetch('POST', '/api/investigation-acceptance-criterion-add',
+             { investigation: slug, statement: statement })
+      .then(function (r) {
+        if (r.ok) { location.reload(); return; }
+        return r.json().then(function (b) {
+          if (status) status.textContent = 'Error: ' + ((b && b.error) || r.status);
+        }, function () { if (status) status.textContent = 'Error: ' + r.status; });
+      })
+      .catch(function (e) { if (status) status.textContent = 'Error: ' + (e && e.message || e); });
+    return false;
+  };
+  window._deleteInvAcceptanceCriterion = function (id, slug) {
+    if (!window.confirm('Delete this acceptance criterion?')) return false;
+    apiFetch('POST', '/api/investigation-acceptance-criterion-delete',
+             { investigation: slug, id: id })
+      .then(function (r) {
+        if (r.ok) { location.reload(); return; }
+        window.alert('Delete failed (' + r.status + ')');
+      })
+      .catch(function (e) { window.alert('Delete error: ' + (e && e.message || e)); });
+    return false;
+  };
+
   // Module-level so EVERY render function can call it. It was previously only
   // defined nested inside the investigation-report builder, but called from
   // sibling scopes (tick / study-card / v4 renderers) — which threw
@@ -394,6 +426,11 @@
   // from GET /api/investigation-trigger-status alongside the graph fetch.
   var _dagTriggerBySlug = {};
   var _dagInvSlug = '';
+  // Per-investigation archive: when true, archived member studies are fetched
+  // (include_archived=1) and rendered greyed instead of hidden. Live-only; reset
+  // per investigation open.
+  var _dagShowArchived = false;
+  var _dagShowArchivedFor = '';
 
   // -------------------------------------------------------------------------
   // Investigation DAG orientation (LR = left-to-right, TB = top-to-bottom).
@@ -1285,6 +1322,14 @@
     if (pageId === 'audit' && typeof window._loadAudit === 'function') {
       _loadAudit();
     }
+    // Perspectives own their open VIEWS. Reconcile the dockable panels to THIS
+    // perspective's saved view-set (user-local ?? workspace-shared ?? default) so
+    // switching perspectives swaps the views instead of carrying them across and
+    // piling up. Runs LAST — after panel-dock's hashchange routeSwitch and the
+    // per-page loaders above — so it is the authority on what stays open.
+    if (window.VivPerspectiveRouter && typeof window.VivPerspectiveRouter.onPerspective === 'function') {
+      window.VivPerspectiveRouter.onPerspective(pageId);
+    }
   }
 
   function _initMenuNav() {
@@ -1295,8 +1340,8 @@
     if (focus) {
       var _snapshot = document.body.classList.contains('snapshot');
       var validPages = _snapshot
-        ? ['workspace-inputs', 'simulation-setup', 'modules', 'market', 'investigations', 'simulations', 'resources', 'audit', 'composite-explore', 'github', 'about']
-        : ['workspace-inputs', 'simulation-setup', 'resources', 'modules', 'market', 'investigations', 'studies', 'simulations', 'audit', 'composite-explore', 'github', 'about'];
+        ? ['workspace-inputs', 'simulation-setup', 'modules', 'market', 'investigations', 'simulations', 'resources', 'audit', 'composite-explore', 'github']
+        : ['workspace-inputs', 'simulation-setup', 'resources', 'modules', 'market', 'investigations', 'studies', 'simulations', 'audit', 'composite-explore', 'github'];
       if (validPages.indexOf(focus) >= 0) {
         document.body.classList.add('focus-mode', 'focus-' + focus);
         _switchPage(focus);
@@ -1327,8 +1372,8 @@
         var h = (window.location.hash || '').replace(/^#/, '');
         var _snap = document.body.classList.contains('snapshot');
         var validPages = _snap
-          ? ['workspace-inputs', 'modules', 'market', 'simulation-setup', 'investigations', 'simulations', 'resources', 'audit', 'composite-explore', 'github', 'about']
-          : ['workspace-inputs', 'modules', 'market', 'simulation-setup', 'resources', 'investigations', 'studies', 'simulations', 'audit', 'composite-explore', 'github', 'about'];
+          ? ['workspace-inputs', 'modules', 'market', 'simulation-setup', 'investigations', 'simulations', 'resources', 'audit', 'composite-explore', 'github']
+          : ['workspace-inputs', 'modules', 'market', 'simulation-setup', 'resources', 'investigations', 'studies', 'simulations', 'audit', 'composite-explore', 'github'];
         // Page-mode plugins register their page id here (plugin-loader.js makePageView),
         // so #plugin-<id> is a valid hash instead of falling back to investigations.
         validPages = validPages.concat(window.__vivPluginPages || []);
@@ -3904,7 +3949,7 @@
       var html = null;
       if (isComposite) {
         var c = (window._compositesById || {})[address];
-        if (c) html = _renderCompositeCardFull(c);
+        if (c) html = _renderCompositeCardFull(c, { fullWindow: true });
       } else {
         var e = _registryEntryByAddress(address);
         if (e) html = _renderRegistryEntryFull(e);
@@ -6416,8 +6461,8 @@
   // 'all' scope was retired, so only the two valid values are honored from
   // storage (anything else — incl. a stored 'all' — falls back to the default).
   window._marketOrigin = 'all';   // All | workspace | imported | available
-  window._marketType = 'all';     // Artifacts-tab type filter: all | process | composite | study | investigation
-  try { var _mt = localStorage.getItem('viv.market-type'); if (['all', 'process', 'composite', 'study', 'investigation'].indexOf(_mt) !== -1) window._marketType = _mt; } catch (e) {}
+  window._marketType = 'all';     // Artifacts-tab type filter: all | process | composite | study | investigation | plugin
+  try { var _mt = localStorage.getItem('viv.market-type'); if (['all', 'process', 'composite', 'study', 'investigation', 'plugin'].indexOf(_mt) !== -1) window._marketType = _mt; } catch (e) {}
   // Only List and Cards remain; the old "Detail" view was removed, so a stored
   // 'detail' (or anything invalid) falls back to the List default.
   try { var _mz = localStorage.getItem('viv.market-zoom'); if (_mz === 'list' || _mz === 'cards') window._marketZoom = _mz; } catch (e) {}
@@ -6686,6 +6731,10 @@
 
   function _setMarketType(t) {
     window._marketType = t || 'all';
+    window._marketFacet = 'all';   // type chips live on the Artifacts facet; also lands the EXTENSIONS "+" there
+    document.querySelectorAll('.market-facet').forEach(function (b) {
+      b.classList.toggle('active', b.dataset.facet === 'all');
+    });
     try { localStorage.setItem('viv.market-type', window._marketType); } catch (e) {}
     document.querySelectorAll('.market-type-chip').forEach(function (b) {
       b.classList.toggle('active', b.dataset.type === window._marketType);
@@ -7031,7 +7080,13 @@
       var r = _marketRepoNorm(raw);
       if (!r) return null;
       return byRepo[r] || (byRepo[r] = {
-        repo: r, isWorkspace: (r === wsName), installed: true, url: '', desc: '',
+        // Default to NOT installed ("Available"): a repo is only "Imported" once
+        // the authoritative install state (from /api/marketplace → build_catalog,
+        // which annotates each ecosystem module with THIS workspace's install
+        // state) marks it installed below. Repos that surface only via the
+        // ecosystem index (artifacts from other repos, no per-workspace install
+        // state) must NOT be mislabelled Imported — they are Available.
+        repo: r, isWorkspace: (r === wsName), installed: false, url: '', desc: '',
         installName: '', process: 0, composite: 0, study: 0, investigation: 0, total: 0, use: 0,
         composites: [], _fromArtifacts: false, _cat: null
       });
@@ -7042,7 +7097,11 @@
       var b = get(m.name || m.package); if (!b) return;
       if (m.source && !b.url) b.url = String(m.source).replace(/\.git$/, '');
       if (m.description && !b.desc) b.desc = m.description;
-      if (m.installed === false) b.installed = false;
+      // The catalog carries the authoritative per-workspace install state. Mark
+      // the repo Imported when any of its modules is installed here; otherwise it
+      // stays Available (the get() default). A repo absent from the catalog
+      // (ecosystem-index-only) never reaches here and stays Available.
+      if (m.installed === true) b.installed = true;
       if (!b.installName) b.installName = m.name || m.package || '';
       // viva-* UI label (catalog carries it; name/installName stay pbg-* so
       // install/uninstall resolution is unchanged). Workspace pkg has none.
@@ -7319,6 +7378,12 @@
         _cardContainersFor('market').forEach(function (c) { _applyCardCols(c, 'market'); });
       } else { _updateColsSlotVisibility(); }
       if (zoom === 'list') _enableColResize(host);
+      return;
+    }
+    // Plugins are not market items: they come from /api/plugins-catalog (plugins-market.js).
+    if (typeFilter === 'plugin') {
+      if (window.PluginsMarket) window.PluginsMarket.render(host);
+      else host.innerHTML = '<p class="empty-state">Plugin catalog unavailable.</p>';
       return;
     }
     var match = function (it) {
@@ -9852,6 +9917,21 @@
     return _ifsCache;
   }
 
+  // Decide what _loadInvestigationSets should do once the iset list has loaded,
+  // so an async list-load can never clobber an investigation the user already
+  // has open (a ?investigation= deep-link / refresh opens it on a 50 ms timer —
+  // see tests/js/test_investigation_deeplink_not_clobbered.js):
+  //   'keep'        — a valid investigation is already open; leave it be
+  //   {open:<name>} — open this one (the lone-investigation case)
+  //   'list'        — show the chooser (several isets and none open; the default)
+  function _isetListLoadAction(isets, openInv) {
+    var names = (isets || []).map(function (i) { return i && i.name; });
+    if (openInv && names.indexOf(openInv) !== -1) return 'keep';
+    if (names.length === 1) return { open: names[0] };
+    return 'list';
+  }
+  window._isetListLoadAction = _isetListLoadAction;
+
   function _loadInvestigationSets() {
     var list = document.getElementById('investigations-list');
     if (list) {
@@ -9884,14 +9964,21 @@
         // is exactly one investigation (a one-item list is pointless).
         var switchBtn = document.getElementById('investigation-switch-btn');
         if (switchBtn) switchBtn.style.display = window._isetIndex.length > 1 ? '' : 'none';
-        // List-first: clicking the Investigations menu always returns to the
-        // card list. Auto-open ONLY when there is exactly one investigation
-        // (a one-item list is pointless); cards and deep-links open a detail
-        // explicitly via _openInvestigationDetail. (Previously this auto-opened
-        // the "current" investigation, so the menu never returned to the list.)
-        if (window._isetIndex.length === 1) {
-          if (typeof _showInvestigationWorkspace === 'function') _showInvestigationWorkspace(window._isetIndex[0].name);
-          else _openInvestigationDetail(window._isetIndex[0].name);
+        // List-first: clicking the Investigations menu returns to the card list
+        // (that path clears _currentIset via _closeInvestigationDetail first, so
+        // we land on 'list' below). But an investigation the user ALREADY has
+        // open — a ?investigation= deep-link or a refresh opened it on a 50 ms
+        // timer — must survive this async list-load: without the 'keep' branch, a
+        // workspace with several isets fell straight to _showInvestigationList(),
+        // which hides the detail view and clears _currentIset, blanking the
+        // just-opened investigation until the user clicked it in the sidebar.
+        var _openInv = window._currentIset || window._wsInvestigation || '';
+        var _act = _isetListLoadAction(window._isetIndex, _openInv);
+        if (_act === 'keep') {
+          /* a valid detail is already open — leave it untouched */
+        } else if (_act && _act.open) {
+          if (typeof _showInvestigationWorkspace === 'function') _showInvestigationWorkspace(_act.open);
+          else _openInvestigationDetail(_act.open);
         } else {
           _showInvestigationList();
         }
@@ -9961,6 +10048,46 @@
   }
   window._isetZoomIn = _isetZoomIn;
 
+  // Order investigations honoring the #iset-sort dropdown (window._isetSort), so
+  // the Sort control drives the TABLE view too — not just the cards view, which
+  // has its own equivalent _sortIsets below. 'default' keeps the card view's base
+  // order: closed/archived sink to the bottom, a "baseline" set floats to the
+  // top, otherwise declaration order.
+  function _isetsInUserOrder() {
+    var base = (window._isetIndex || []).map(function (it, i) { return [it, i]; });
+    base.sort(function (a, b) {
+      var ac = (a[0].status === 'archived' || a[0].status === 'closed') ? 1 : 0;
+      var bc = (b[0].status === 'archived' || b[0].status === 'closed') ? 1 : 0;
+      if (ac !== bc) return ac - bc;
+      var ab = /baseline/i.test(a[0].name || '') ? 0 : 1;
+      var bb = /baseline/i.test(b[0].name || '') ? 0 : 1;
+      if (ab !== bb) return ab - bb;
+      return a[1] - b[1];
+    });
+    var ordered = base.map(function (p) { return p[0]; });
+    var mode = window._isetSort || 'default';
+    if (mode === 'default') return ordered;
+    var rank = { running: 0, in_progress: 1, planning: 2, failed: 3, complete: 4, closed: 5, archived: 5 };
+    var updatedAt = function (iset) {
+      var t = '';
+      (window._isetStudyObjs ? window._isetStudyObjs(iset) : []).forEach(function (s) {
+        var st = s && (s.last_run || s.updated_at || '');
+        if (st && st > t) t = st;
+      });
+      return t;
+    };
+    var byName = function (a, b) { return String(a.title || a.name).localeCompare(String(b.title || b.name)); };
+    return ordered.slice().sort(function (a, b) {
+      if (mode === 'name') return byName(a, b);
+      if (mode === 'status') return ((rank[a.effective_status || a.status] ?? 9) - (rank[b.effective_status || b.status] ?? 9)) || byName(a, b);
+      if (mode === 'studies_desc') return ((b.n_studies || 0) - (a.n_studies || 0)) || byName(a, b);
+      if (mode === 'studies_asc') return ((a.n_studies || 0) - (b.n_studies || 0)) || byName(a, b);
+      if (mode === 'recent') return updatedAt(b).localeCompare(updatedAt(a)) || byName(a, b);
+      return 0;
+    });
+  }
+  window._isetsInUserOrder = _isetsInUserOrder;
+
   function _renderInvestigationSets() {
     var list = document.getElementById('investigations-list');
     if (!list) return;
@@ -9975,7 +10102,7 @@
       return;
     }
     if (window._isetZoom === 'table') {
-      _renderInvestigationTable(window._isetIndex, list);
+      _renderInvestigationTable(_isetsInUserOrder(), list);
       _filterInvestigations();
       var _icT = document.getElementById('iset-tab-inv-count');
       if (_icT) _icT.textContent = (window._isetIndex || []).length || '';
@@ -10789,49 +10916,17 @@
       _applyInvOverviewState();
     }
     if (typeof _openInvestigationDetail === 'function') _openInvestigationDetail(name);
-    _renderStudyCompletenessBanner(name, mountEl);
   }
   window._renderInvestigationDetailInto = _renderInvestigationDetailInto;
 
-  // Study-completeness gate banner (published read-only bundle only). publish.py
-  // bakes api/study-completeness/<inv>.json listing studies that LOOK done but are
-  // inconsistent (claims done with no runs; completed but verdict pending; declares
-  // a composite that doesn't resolve). A loud, non-blocking strip at the top of the
-  // investigation page so a reviewer doesn't read it as complete. Removed when the
-  // investigation is clean or in live mode (DataSource returns null).
-  function _renderStudyCompletenessBanner(name, mountEl) {
-    var host = mountEl || document.getElementById('ws-context') || document.body;
-    var existing = document.getElementById('inv-completeness-banner');
-    if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
-    if (!(window.DataSource && window.DataSource.loadStudyCompleteness)) return;
-    window.DataSource.loadStudyCompleteness(name).then(function (d) {
-      if (window._currentIset && window._currentIset !== name) return;  // stale
-      var items = (d && d.findings) || [];
-      if (!items.length) return;
-      // One line per flagged study (deduped), with the plain-English reason.
-      var _label = {
-        status_claims_done_no_runs_recorded: 'claims done but records no runs',
-        completed_but_verdict_pending: 'marked complete but its verdict is still pending',
-        declared_composite_unresolved: 'declares a model composite that does not resolve'
-      };
-      var rows = items.map(function (f) {
-        return '<li><strong>' + _esc(f.study || '?') + '</strong> — ' +
-          _esc(_label[f.check] || f.check || 'incomplete') + '</li>';
-      }).join('');
-      var banner = document.createElement('div');
-      banner.id = 'inv-completeness-banner';
-      banner.setAttribute('role', 'status');
-      banner.style.cssText = 'margin:0 0 10px;padding:9px 12px;border:1px solid #f59e0b;' +
-        'border-left-width:4px;border-radius:6px;background:#fffbeb;color:#92400e;' +
-        'font-size:0.9em;line-height:1.4';
-      banner.innerHTML =
-        '<div style="font-weight:700;margin-bottom:3px">⚠ ' + items.length +
-          ' stud' + (items.length === 1 ? 'y looks' : 'ies look') + ' done but need attention</div>' +
-        '<ul style="margin:2px 0 0;padding-left:18px">' + rows + '</ul>';
-      host.insertBefore(banner, host.firstChild);
-    }).catch(function () { /* best-effort; no banner on failure */ });
-  }
-  window._renderStudyCompletenessBanner = _renderStudyCompletenessBanner;
+  // NOTE: the old study-completeness banner (a loud strip at the top of the
+  // investigation page, snapshot-only) was removed — it duplicated the
+  // "Needs attention" tab and over-reported in the published bundle (it flagged
+  // "no runs" because runs.db is not bundled, and "composite does not resolve"
+  // without consulting the frozen registry). The Needs attention tab
+  // (lib/needs_attention.scan_investigation) is now the single surface, and its
+  // composite-resolution check reads the frozen registry, so it is accurate.
+  // study_completeness is still used by the publish --strict gate + CI.
 
   // Report / Notebook actions in the workspace header (#ws-actions), moved off
   // the detail-view header (hidden by _renderInvestigationDetailInto).
@@ -10886,6 +10981,12 @@
         '</div>' +
       '</span> ';
     actions.innerHTML =
+      // Edit toggle in the header (inline-edit.js, via a capture-phase listener),
+      // gating edit mode for the investigation brief — replaces the old always-on
+      // per-field pencils. (Feedback stays the global bottom-right pill.)
+      (isSnapshot ? '' :
+      '<button type="button" class="btn-mini viva-ie-btn" data-ie-btn="" ' +
+        'title="Turn on edit mode, then click any field to change it">✎ Edit</button> ') +
       _exportDd +
       (isSnapshot ? '' :
       ' <button class="btn-mini" onclick="_rerunInvestigation()" ' +
@@ -11802,6 +11903,28 @@
       .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   }
 
+  // Inline markdown (**bold** / *italic* / `code`) that is math-aware. $…$ and
+  // $$…$$ spans are lifted out BEFORE the markdown pass so a `*` or `_` inside
+  // TeX is not mangled into <em>/<strong>, their body is escaped with _escInv
+  // (so <>& stay inert), and the raw $ delimiters are spliced back — KaTeX reads
+  // the entity-decoded text node, and _escInv never touches `$`, so the mirror of
+  // mathmd.render_prose_with_math holds. An inline $…$ requires a balanced closer
+  // with no whitespace just inside either delimiter, so a lone/price "$5" is left
+  // literal. The window.__typesetMath call (after the opening is injected) then
+  // runs renderMathInElement over the result.
+  var _MATH_SPAN_RE = /\$\$[\s\S]*?\$\$|\$(?!\s)[^$\n]*?[^\s$]\$/g;
+  function _invMarkdownInline(s) {
+    var math = [];
+    s = String(s == null ? '' : s).replace(_MATH_SPAN_RE, function (m) {
+      return '\u0000K' + (math.push(_escInv(m)) - 1) + '\u0000';
+    });
+    s = _escInv(s);
+    s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    s = s.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');   // *italic* (after **bold**)
+    s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
+    return s.replace(/\u0000K(\d+)\u0000/g, function (_, i) { return math[+i]; });
+  }
+
   // Light Markdown subset for the lead paragraph. Supports:
   //   blank-line paragraph breaks · bulleted lists ("- " or "* ") ·
   //   numbered lists ("N. ") · **bold** · `inline code`.
@@ -11810,13 +11933,7 @@
   function _renderInvLeadMarkdown(text) {
     var lines = text.split('\n');
     var html = '', i = 0;
-    function inline(s) {
-      s = _escInv(s);
-      s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-      s = s.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');   // *italic* (after **bold**)
-      s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
-      return s;
-    }
+    var inline = _invMarkdownInline;   // math-aware inline markdown
     while (i < lines.length) {
       var line = lines[i];
       if (/^\s*$/.test(line)) { i++; continue; }
@@ -11986,8 +12103,6 @@
     var leadProse = (d.lead || d.description || '').trim();
     var bio       = (d.background || d.biological_story || '').trim();
     var glossary  = Array.isArray(d.glossary) ? d.glossary : [];
-    var howto     = d.how_to_read;  // string (prose) or array (tips) — both render.
-    var hasHowto  = Array.isArray(howto) ? howto.length : String(howto || '').trim().length;
 
     // Legacy investigations with no structured content fall back to the lead.
     if (!whatIs && !verdict && !q && !hyp) {
@@ -12011,13 +12126,7 @@
       var m = t.match(/^.*?[.!](?=\s)/);
       return m ? m[0] : t;
     };
-    var _invInline = function(s) {
-      s = _escInv(s);
-      s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-      s = s.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
-      s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
-      return s;
-    };
+    var _invInline = _invMarkdownInline;   // math-aware inline markdown
     // Headline = the investigation title (falls back to the driving question);
     // the full what_is_this renders below as markdown prose (the introduction).
     var headline = (d.title && d.title !== d.name) ? d.title
@@ -12167,11 +12276,50 @@
         _renderInvLeadMarkdown(leadProse) + '</div>');
     var _bgMeta = [];
     // Only the text (inner span) is editable, so the <em> label survives a save.
-    if (q) _bgMeta.push('<span class="inv-brief-meta-item"><em>Question</em> <span' +
-      _ieAttrs('question', d.question, 'Question', true) + '>' + _invInline(oneline(q)) + '</span></span>');
-    if (hyp) _bgMeta.push('<span class="inv-brief-meta-item"><em>Hypothesis</em> <span' +
-      _ieAttrs('hypothesis', d.hypothesis, 'Hypothesis', true) + '>' + _invInline(hyp) + '</span></span>');
+    // Question and Hypothesis are ALWAYS shown, even when empty, with a muted
+    // "Add…" prompt — a new user authoring from the GUI could not find where to
+    // state them otherwise, because the editors used to render only `if (q)` /
+    // `if (hyp)`, and a fresh investigation has neither (#1618, Rashmi's second
+    // pass). The span still carries the data-edit-* attrs, so clicking it opens
+    // the inline editor; saving a value creates the field via /api/prose-edit.
+    var _addPrompt = function (what) {
+      return '<span class="inv-brief-add" style="color:var(--text-muted,#94a3b8);' +
+        'font-style:italic">Add a ' + what + '…</span>';
+    };
+    _bgMeta.push('<span class="inv-brief-meta-item"><em>Question</em> <span' +
+      _ieAttrs('question', d.question, 'Question', true) + '>' +
+      (q ? _invInline(oneline(q)) : _addPrompt('question')) + '</span></span>');
+    _bgMeta.push('<span class="inv-brief-meta-item"><em>Hypothesis</em> <span' +
+      _ieAttrs('hypothesis', d.hypothesis, 'Hypothesis', true) + '>' +
+      (hyp ? _invInline(hyp) : _addPrompt('hypothesis')) + '</span></span>');
     if (_bgMeta.length) bgParts.push('<div class="inv-brief-meta">' + _bgMeta.join('') + '</div>');
+    // Acceptance criteria authoring (#1618) — declare, up front, the criteria a
+    // result must meet. Declaration only: a statement + a server-stamped
+    // declared_at; the study/behavior-test wiring is added later via /tests.
+    // Writes investigation.yaml acceptance_criteria[] via the add/delete routes.
+    {
+      var _acSlug = d.slug || d.name || window._currentIset || '';
+      var _acs = (d.acceptance_criteria || []).filter(function (c) { return c && typeof c === 'object'; });
+      var _acHtml = ['<div class="inv-brief-ac" style="margin-top:14px">',
+        '<div class="inv-brief-frameworks-label">Acceptance criteria</div>'];
+      if (_acs.length) {
+        _acHtml.push('<ul class="inv-brief-ac-list" style="list-style:none;padding-left:0;margin:6px 0 10px">');
+        _acs.forEach(function (c) {
+          var _txt = c.statement || c.behavior || c.text || '';
+          var _when = c.declared_at ? ' <span class="muted" style="font-size:0.74em">declared ' + _esc(String(c.declared_at)) + '</span>' : '';
+          var _del = c.id ? '<button type="button" class="action-btn" title="Delete this criterion" style="font-size:0.72em;line-height:1;padding:2px 6px" onclick="return window._deleteInvAcceptanceCriterion(\'' + _esc(String(c.id)) + '\',\'' + _esc(_acSlug) + '\')">✕</button> ' : '';
+          _acHtml.push('<li style="display:flex;align-items:flex-start;gap:8px;margin:0 0 6px">' + _del + '<span>' + _esc(_txt) + _when + '</span></li>');
+        });
+        _acHtml.push('</ul>');
+      }
+      _acHtml.push('<form class="inv-ac-add-form" onsubmit="return window._submitInvAcceptanceCriterionAdd(this,\'' + _esc(_acSlug) + '\')" style="display:flex;gap:8px;align-items:flex-end;max-width:680px">' +
+        '<label style="flex:1;font-size:0.78em;color:var(--ink-2,#475569)">Declare an acceptance criterion<br>' +
+        '<input name="statement" required placeholder="e.g. daughter cells inherit a hydrated cytoplasm" style="width:100%;font-size:0.85em;padding:4px 6px"></label>' +
+        '<button type="submit" class="action-btn" style="font-size:0.82em">+ Declare</button></form>' +
+        '<div class="inv-ac-add-status muted" style="font-size:0.8em;margin-top:4px"></div>');
+      _acHtml.push('</div>');
+      bgParts.push(_acHtml.join(''));
+    }
     var _evBody = _evidenceBody();
     if (_evBody)
       bgParts.push('<div class="inv-brief-evidence">' +
@@ -12206,13 +12354,30 @@
       tabs.push({ id:'findings', label:'Findings', html: findParts.join('') });
     }
 
-    // 5. How to read — evaluator tips (string prose or a list of tips).
-    if (hasHowto)
-      tabs.push({ id:'howto', label:'How to read', html: Array.isArray(howto)
-        ? '<ol class="inv-brief-howto">' + howto.map(function(x) {
-            return '<li>' + _renderInvLeadMarkdown(String(typeof x === 'string' ? x : (x.text || x.tip || ''))).replace(/^<p>|<\/p>$/g, '') + '</li>';
-          }).join('') + '</ol>'
-        : '<div class="inv-brief-prose">' + _renderInvLeadMarkdown(String(howto)) + '</div>' });
+    // 4. Figures — the investigation's figure gallery, embedded IN-WINDOW (the same
+    // content as Shortcuts ▸ Figures ▸ Open in browser, but without a new tab). The
+    // iframe is lazy-loaded on first open (_invLoadFiguresEmbed, via _invBriefTab),
+    // so figure-less investigations never build the gallery. Live points the frame
+    // at /api/investigation/<name>/figures.html (self-contained, figures inlined);
+    // a 404 (no figures yet) is detected on load and swapped for a friendly note.
+    // Snapshot points the iframe at the baked figures/<name>/index.html.
+    {
+      var _figName = d.name || window._currentIset || '';
+      var _figCfg  = window.__DASH_CONFIG__ || {};
+      var _figBase = _figCfg.basePath || '';
+      var _figUrl  = (_figCfg.mode === 'snapshot')
+        ? _figBase + '/figures/' + encodeURIComponent(_figName) + '/index.html'
+        : '/api/investigation/' + encodeURIComponent(_figName) + '/figures.html';
+      tabs.push({ id: 'figures', label: 'Gallery', html:
+        '<div class="inv-figures-embed" data-figsrc="' + _esc(_figUrl) + '">' +
+          '<div class="inv-figures-embed-bar">' +
+            '<a href="' + _esc(_figUrl) + '" target="_blank" rel="noopener" ' +
+              'class="btn-mini" title="Open the figure gallery in a new browser tab">Open in new tab ↗</a>' +
+          '</div>' +
+          '<iframe class="inv-figures-frame" title="Figure gallery" ' +
+            'referrerpolicy="no-referrer"></iframe>' +
+        '</div>' });
+    }
 
     // 6. Glossary — investigation-local term definitions.
     if (glossary.length)
@@ -12760,11 +12925,64 @@
     if (intro) intro._invExpandedFull = false;
     if (window.requestAnimationFrame) requestAnimationFrame(function () { _autofitInvIntro(); _syncInvIntroExpandBtn(); });
     else { _autofitInvIntro(); _syncInvIntroExpandBtn(); }
+    // Figures tab is lazy: build/fetch the gallery only the first time it's opened.
+    if (id === 'figures') { try { _invLoadFiguresEmbed(brief); } catch (_) {} }
   }
   window._invBriefTab = _invBriefTab;
 
+  // Lazy-load the embedded Figures gallery the first time its tab is opened.
+  // Load the gallery by pointing the iframe's src at the URL (native navigation),
+  // NOT via srcdoc: a figures gallery inlines its images/report-cards as data:
+  // URIs and can be many MB, and a multi-MB srcdoc silently fails in some engines
+  // (notably WebKit, which the macOS desktop app uses) — the empty-src frame then
+  // falls back to loading the parent app, so the whole workbench appeared inside
+  // the panel. A native src load streams fine at any size and works everywhere.
+  // A figure-less investigation returns a 404 JSON body; since the route has no
+  // HEAD, detect that on load (same-origin read of the frame's title/body) and
+  // swap in a friendly note instead of showing the raw JSON. Snapshot points src
+  // at the baked figures/<name>/index.html (same-origin or a CDN; if cross-origin
+  // the read throws and we simply leave the loaded gallery in place).
+  function _invLoadFiguresEmbed(brief) {
+    var mount = brief && brief.querySelector('.inv-figures-embed');
+    if (!mount || mount.getAttribute('data-loaded')) return;
+    mount.setAttribute('data-loaded', '1');
+    var frame = mount.querySelector('iframe.inv-figures-frame');
+    var url = mount.getAttribute('data-figsrc');
+    if (!frame || !url) return;
+    function _figShowEmpty() {
+      mount.innerHTML =
+        '<p class="muted" style="padding:16px;font-size:0.92em;line-height:1.5">' +
+        'No figures yet — run this investigation\u2019s studies to generate them. ' +
+        'Once there are figures they appear here, and also download via ' +
+        '<strong>Shortcuts \u25b8 Figures</strong>.</p>';
+      try { _autofitInvIntroIfActive('figures'); } catch (_) {}
+    }
+    frame.addEventListener('load', function () {
+      try {
+        var doc = frame.contentDocument;
+        if (!doc) return;                           // cross-origin — assume it loaded
+        if (/figure gallery/i.test(doc.title || '')) return;   // the real gallery
+        var txt = (doc.body && doc.body.textContent || '').trim();
+        if (txt.charAt(0) === '{' && /"error"/.test(txt)) _figShowEmpty();   // 404 JSON
+      } catch (_) { /* cross-origin snapshot host — leave the frame as-is */ }
+      try { _autofitInvIntroIfActive('figures'); } catch (_) {}
+    });
+    frame.src = url;
+  }
+  window._invLoadFiguresEmbed = _invLoadFiguresEmbed;
+
   function _openInvestigationDetail(name) {
     window._currentIset = name;
+    // Reset the archive toggle on a genuine investigation switch; a toggle-driven
+    // re-render re-opens the SAME investigation, so the chosen state is preserved.
+    if (name !== _dagShowArchivedFor) { _dagShowArchived = false; _dagShowArchivedFor = name; }
+    // Sync the toolbar "Archived" checkbox. It works in BOTH modes: live refetches
+    // with include_archived; snapshot filters the baked (archived-tagged) rows
+    // client-side. (The per-node Archive/Restore action stays live-only — it POSTs.)
+    try {
+      var _saBox = document.getElementById('aig-show-archived');
+      if (_saBox) _saBox.checked = _dagShowArchived;
+    } catch (_) { /* best-effort */ }
     // Rerun POSTs to a live-only endpoint — hide it in a published read-only
     // snapshot (no backend to launch against). Report/Notebook stay visible
     // since they only read data, so they still work off the static bundle.
@@ -12793,13 +13011,21 @@
     // the static bundle instead of hitting the live /api/investigation/<name> endpoint
     // (which would 404 in a hosted read-only bundle). Direct-fetch fallback keeps
     // local-server mode identical — the ternary branch only triggers under snapshot.
+    // Always fetch WITH archived rows (tagged archived:true); the toolbar toggle
+    // (_dagShowArchived) only drives the client-side DISPLAY filter below, so the
+    // archived member set is always known — needed by the study-panel Archive
+    // button and the toolbar "Archived (N)" list regardless of the toggle.
     var _isetDetailFetch = (window.DataSource && window.DataSource.loadInvestigation)
-      ? window.DataSource.loadInvestigation(name)
-      : fetch('/api/investigation/' + encodeURIComponent(name), {headers: {Accept: 'application/json'}})
+      ? window.DataSource.loadInvestigation(name, true)
+      : fetch('/api/investigation/' + encodeURIComponent(name) + '?include_archived=1',
+          {headers: {Accept: 'application/json'}})
           .then(function(r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); });
     _isetDetailFetch
       .then(function(d) {
         window._currentIsetData = d;
+        // Build the member + archived lookup for THIS investigation from the
+        // (always-complete) detail payload, then refresh the surfaces that read it.
+        try { _rebuildIsetArchiveState(d); } catch (_) { /* best-effort */ }
         try { _vivLoadEvidence(name); } catch (_) {}
         try { _vivLoadValidationPanel(name); } catch (_) {}
         document.getElementById('investigation-detail-title').textContent = d.title || d.name;
@@ -12831,8 +13057,9 @@
         // Decisions) — all from `d`. The plan-progress board now lives inside its
         // own compact tab (not appended as a separate board below).
         leadEl.innerHTML = _renderInvOpening(d);
-        // Fit the Details panel to the default (Overview) tab, deferred one frame
-        // so the brief has laid out. Each later tab switch re-fits (_invBriefTab).
+        // Typeset $…$/$$…$$ math across the opening now it is in the DOM (no-op without KaTeX).
+        if (window.__typesetMath) { try { window.__typesetMath(leadEl); } catch (_) {} }
+        // Fit to the default (Overview) tab, one frame later (brief laid out); tabs re-fit.
         if (window.requestAnimationFrame) requestAnimationFrame(function () { try { _autofitInvIntro(); _syncInvIntroExpandBtn(); } catch (_) {} });
         else { try { _autofitInvIntro(); } catch (_) {} }
 
@@ -12845,6 +13072,8 @@
         // study graph on any fetch failure (graceful — identical to before).
         (function () {
           var slug = d.slug || d.name || name;
+          // Name the investigation in the graph panel's sub-header row.
+          try { if (window.GraphPanel) window.GraphPanel.setInvestigation(d.title || d.name || slug); } catch (_) { /* ignore */ }
           if (!slug) { _renderInvestigationDag(d.studies || []); return; }
           _dagInvSlug = slug;
           _dagTriggerBySlug = {};
@@ -12861,8 +13090,9 @@
           // in the published read-only (a raw fetch of the query-string endpoint
           // 404s there, dropping the evidence chains from every card).
           var _graphP = (window.DataSource && window.DataSource.loadInvestigationGraph
-            ? window.DataSource.loadInvestigationGraph(slug)
-            : apiFetch('GET', '/api/investigation-graph?investigation=' + encodeURIComponent(slug))
+            ? window.DataSource.loadInvestigationGraph(slug, true)
+            : apiFetch('GET', '/api/investigation-graph?investigation=' + encodeURIComponent(slug)
+                + '&include_archived=1')
                 .then(function (r) { if (!r.ok) throw new Error('graph ' + r.status); return r.json(); })
           );
           _statusP.then(function (status) {
@@ -12874,7 +13104,12 @@
             .then(function (graph) {
               _renderInvestigationDag(d.studies || [], (graph && graph.chains) || {}, (graph && graph.study_edges) || []);
             })
-            .catch(function () { _renderInvestigationDag(d.studies || []); });
+            .catch(function () { _renderInvestigationDag(d.studies || []); })
+            // Fit the Graph panel to THIS investigation's DAG, once — a fresh
+            // per-investigation render. Re-renders from zoom / card moves / band
+            // changes do NOT fit (they'd snap the user's view back). Guarded: fits
+            // only while the panel is open and only when the investigation changed.
+            .then(function () { try { if (window.GraphPanel) window.GraphPanel.fitForInvestigation(slug); } catch (_) { /* ignore */ } });
         })();
         // SP5: needs-attention panel (deterministic scan, code-computed, AI-free).
         _renderInvNeedsAttention(name);
@@ -12907,6 +13142,111 @@
       });
   }
   window._openInvestigationDetail = _openInvestigationDetail;
+
+  // Toolbar "Archived" checkbox: flip the per-investigation archive view and
+  // re-open the SAME investigation so the detail + graph refetch with
+  // include_archived (preserved by _dagShowArchivedFor === name).
+  window._aigToggleShowArchived = function (on) {
+    _dagShowArchived = !!on;
+    var name = window._currentIset;
+    if (name) _openInvestigationDetail(name);
+  };
+
+  // ---- Per-investigation archive state (membership visibility) --------------
+  // Built from the investigation-detail payload (always fetched with archived
+  // rows tagged). Drives the study-panel Archive/Restore button and the toolbar
+  // "Archived (N)" list, so neither depends on the show-archived toggle.
+  function _rebuildIsetArchiveState(d) {
+    var members = (d && d.studies) || [];
+    var memberSet = {}, archivedSet = {}, archived = [];
+    members.forEach(function (s) {
+      if (!s || !s.name) return;
+      memberSet[s.name] = true;
+      if (s.archived) {
+        archivedSet[s.name] = true;
+        archived.push({ name: s.name, title: s.title || s.name });
+      }
+    });
+    archived.sort(function (a, b) { return a.name < b.name ? -1 : (a.name > b.name ? 1 : 0); });
+    window._isetMemberSet = memberSet;
+    window._isetArchivedSet = archivedSet;
+    window._isetArchivedStudies = archived;
+    _renderAigArchivedList();
+    try { if (window.StudyPanel && window.StudyPanel.syncArchiveBtn) window.StudyPanel.syncArchiveBtn(); } catch (_) {}
+  }
+
+  // The archive state of a study WITHIN the currently-open investigation:
+  // 'active' | 'archived', or null when there is no investigation context or the
+  // study is not a member of it (archiving is a per-investigation membership act).
+  window._invArchiveStateFor = function (name) {
+    if (!name || !window._currentIset) return null;
+    if (!(window._isetMemberSet || {})[name]) return null;
+    return (window._isetArchivedSet || {})[name] ? 'archived' : 'active';
+  };
+
+  // Archive (or restore) a study in the current investigation, then re-open the
+  // investigation so every surface (graph, detail rollup, archived list, panel
+  // button) refreshes from the server. Live-only (POST). Returns the promise.
+  window._invToggleArchive = function (name) {
+    var inv = window._currentIset;
+    if (!name || !inv) return Promise.resolve();
+    var verb = window._invArchiveStateFor(name) === 'archived' ? 'restore' : 'archive';
+    return apiFetch('POST', '/api/investigation/' + encodeURIComponent(inv)
+        + '/study/' + encodeURIComponent(name) + '/' + verb)
+      .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+      .then(function () { _openInvestigationDetail(inv); })
+      .catch(function (e) { alert('Could not ' + verb + ' study: ' + e); throw e; });
+  };
+
+  // Toolbar "Archived (N)" control: a count button that opens a small list of the
+  // investigation's archived studies, each click-to-open with a Restore action.
+  function _renderAigArchivedList() {
+    var btn = document.getElementById('aig-archived-list-btn');
+    var box = document.getElementById('aig-archived-list');
+    if (!btn || !box) return;
+    var items = window._isetArchivedStudies || [];
+    var n = items.length;
+    btn.textContent = 'Archived (' + n + ') \u25be';
+    btn.style.display = n ? '' : 'none';
+    if (!n) { box.style.display = 'none'; box.innerHTML = ''; return; }
+    var isSnap = (window.__DASH_CONFIG__ || {}).mode === 'snapshot';
+    var rows = items.map(function (s) {
+      var label = _esc(s.title || s.name);
+      var restore = isSnap ? '' :
+        '<button type="button" class="btn-mini" data-arch-restore="' + _esc(s.name) + '" '
+        + 'style="margin-left:8px;font-size:0.85em" title="Restore to the active graph">Restore</button>';
+      return '<div class="aig-archived-row" style="display:flex;align-items:center;justify-content:space-between;'
+        + 'gap:8px;padding:5px 10px;border-top:1px solid #f1f5f9">'
+        + '<a href="#" data-arch-open="' + _esc(s.name) + '" '
+        + 'style="color:#2563eb;text-decoration:none;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" '
+        + 'title="Open this study">' + label + '</a>' + restore + '</div>';
+    }).join('');
+    box.innerHTML = '<div style="padding:6px 10px;font-size:0.82em;color:#64748b;font-weight:600">'
+      + 'Archived in this investigation</div>' + rows;
+    box.querySelectorAll('[data-arch-open]').forEach(function (a) {
+      a.addEventListener('click', function (ev) {
+        ev.preventDefault();
+        var nm = a.getAttribute('data-arch-open');
+        box.style.display = 'none';
+        if (window._openStudyInsideInvestigation) window._openStudyInsideInvestigation(nm);
+      });
+    });
+    box.querySelectorAll('[data-arch-restore]').forEach(function (b) {
+      b.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        var nm = b.getAttribute('data-arch-restore');
+        b.disabled = true;
+        window._invToggleArchive(nm).catch(function () { b.disabled = false; });
+      });
+    });
+  }
+  window._renderAigArchivedList = _renderAigArchivedList;
+
+  window._aigToggleArchivedList = function () {
+    var box = document.getElementById('aig-archived-list');
+    if (!box) return;
+    box.style.display = (box.style.display === 'none' || !box.style.display) ? 'block' : 'none';
+  };
 
   // SP5: "Needs attention" panel on the investigation-detail page. Fetches the
   // deterministic scan (GET /api/needs-attention) — uncovered ACs, verdict
@@ -13382,7 +13722,7 @@
     var panel = document.getElementById('investigation-run-progress');
     if (btn) { btn.disabled = true; btn.textContent = '… queuing'; }
     if (panel) { panel.style.display = ''; panel.innerHTML = '<div class="inv-run-progress-banner">Queuing run-unblocked job…</div>'; }
-    apiFetch('POST', '/api/investigation-run-unblocked', {investigation: name}).then(function(r) {
+    apiFetch('POST', '/api/investigation-run-unblocked', (window._vivWithRunTarget || function (b) { return b; })({investigation: name})).then(function(r) {
       return r.json().then(function(j) { return {ok: r.ok, body: j, status: r.status}; });
     }).then(function(res) {
       if (!res.ok) {
@@ -13711,81 +14051,60 @@
   // COLLAPSED; the user's choice is remembered. Only governs the inline view —
   // the study-open state hides the prose regardless.
   function _invOverviewCollapsed() {
-    // Default OPEN: entering an investigation shows the overview at the top; it
-    // collapses when a study is opened.
-    try { var v = localStorage.getItem('inv-overview-collapsed'); return v === null ? false : v === '1'; }
-    catch (e) { return false; }
+    // The investigation graph is now its own dockable View (graph-panel.js), so the
+    // Details panel no longer competes with it for space and never collapses — the
+    // brief always shows in full and the center window scrolls. Retired: the
+    // collapse/expand/resize affordances (kept as no-ops to avoid churn).
+    return false;
   }
-  // Drag-resize the Details panel (#investigation-intro): the panel scrolls within
-  // a set height, and dragging the handle up past the panel collapses it (same
-  // state the Details toggle uses). Height persists in localStorage; wiring is
-  // idempotent (re-applies the stored height on every render).
+  // Retired: the Details panel no longer resizes or collapses — the investigation
+  // graph is its own dockable View now, so the brief doesn't share the detail
+  // space with it. The brief flows at its natural height and the center window
+  // scrolls. Kept as a no-op (called from _applyInvOverviewState) that clears any
+  // fixed height a previous build persisted, so the panel isn't left clamped.
   function _wireInvIntroResize() {
-    var handle = document.getElementById('inv-intro-resize');
     var intro = document.getElementById('investigation-intro');
-    if (!handle || !intro) return;
-    try {
-      var h = parseInt(localStorage.getItem('inv-overview-height') || '', 10);
-      if (h > 0) { intro.style.height = h + 'px'; intro.style.overflow = 'auto'; }
-    } catch (e) { /* ignore */ }
-    if (handle._wired) return;
-    handle._wired = true;
-    handle.addEventListener('pointerdown', function (ev) {
-      ev.preventDefault();
-      var startY = ev.clientY, startH = intro.getBoundingClientRect().height, moved = false;
-      intro.style.overflow = 'auto';
-      try { handle.setPointerCapture(ev.pointerId); } catch (e) { /* ignore */ }
-      function _collapse() {
-        intro.style.height = '';
-        try { localStorage.setItem('inv-overview-collapsed', '1'); } catch (e2) { /* ignore */ }
-        _applyInvOverviewState();
-      }
-      function mv(e) {
-        if (Math.abs(e.clientY - startY) > 3) moved = true;
-        var nh = startH + (e.clientY - startY);
-        if (nh < 44) { _collapse(); up(); return; }   // dragged up past the panel -> collapse
-        intro.style.height = nh + 'px';
-      }
-      function up() {
-        document.removeEventListener('pointermove', mv);
-        document.removeEventListener('pointerup', up);
-        void moved;   // click-to-collapse removed (too reactive); use the collapse button
-        try { if (intro.style.height) localStorage.setItem('inv-overview-height', parseInt(intro.style.height, 10)); } catch (e) { /* ignore */ }
-      }
-      document.addEventListener('pointermove', mv);
-      document.addEventListener('pointerup', up);
-    });
+    if (intro) { intro.style.height = ''; intro.style.overflow = ''; }
   }
 
-  // Per-tab auto-fit for the Details panel (#investigation-intro). The panel
-  // shows ONE brief tab at a time (Overview / Findings / Decisions / Validation /
-  // Needs attention …), and the tabs differ wildly in length. A single fixed
-  // height therefore leaves whitespace under a short tab and cuts off (or forces
-  // a scroll through) a long one. `_autofitInvIntro` sizes the panel to the
-  // ACTIVE tab: short tabs shrink to their content (no whitespace); tall tabs are
-  // capped at a viewport fraction and scroll within (no cut-off). The ▼ expand
-  // button removes the cap for the current tab (show-everything inline).
-  function _invIntroCap() { return Math.round(Math.min((window.innerHeight || 800) * 0.72, 760)); }
-
+  // Size the Details panel (#investigation-intro) for the active tab. The brief
+  // now flows at its FULL natural height and the center window scrolls — no
+  // per-tab cap, no inner scrollbar, no collapse. The one exception is the Figures
+  // tab: its iframe gallery has no measurable natural height, so it still gets a
+  // viewport-fill height (via .inv-intro-figures) and scrolls inside the frame.
   function _autofitInvIntro() {
     var intro = document.getElementById('investigation-intro');
     if (!intro) return;
-    if (_invOverviewCollapsed()) return;            // collapsed → nothing to size
-    if (intro._invExpandedFull) return;             // user chose "show everything" → honor until next switch
-    // Measure the active tab's natural height unconstrained, then fit-or-cap.
-    intro.style.height = 'auto';
-    intro.style.overflow = 'visible';
-    var natural = intro.scrollHeight;
-    var cap = _invIntroCap();
-    if (natural <= cap + 4) {
-      intro.style.height = '';                      // fits → natural height (no whitespace, no scrollbar)
-      intro.style.overflow = '';
-    } else {
-      intro.style.height = cap + 'px';              // too tall → cap + scroll (no cut-off)
-      intro.style.overflow = 'auto';
+    var figPanel = intro.querySelector('.inv-brief-panel[data-panel="figures"]');
+    var figActive = !!(figPanel && figPanel.style.display !== 'none');
+    intro.classList.toggle('inv-intro-figures', figActive);
+    if (figActive) {
+      // Fill from the panel's own top to near the bottom of the window, so the
+      // gallery ALWAYS adapts to the window size. The .inv-intro-figures flex chain
+      // then stretches the iframe to this height; the gallery scrolls inside it.
+      var top = Math.max(0, intro.getBoundingClientRect().top);
+      var avail = Math.round((window.innerHeight || 800) - top - 16);
+      intro.style.height = Math.max(360, avail) + 'px';
+      intro.style.overflow = '';                    // .inv-intro-figures sets overflow:hidden; the frame scrolls
+      return;
     }
+    // Every other tab: flow at natural height, let the center window scroll.
+    intro.style.height = '';
+    intro.style.overflow = '';
   }
   window._autofitInvIntro = _autofitInvIntro;
+
+  // Re-fit on window resize so the Gallery tab seamlessly tracks the window size
+  // (the fill height is viewport-relative). Debounced; a no-op when no investigation
+  // detail is open. Wired once.
+  if (!window._invAutofitResizeWired) {
+    window._invAutofitResizeWired = true;
+    var _afT = null;
+    window.addEventListener('resize', function () {
+      if (_afT) clearTimeout(_afT);
+      _afT = setTimeout(function () { try { _autofitInvIntro(); } catch (e) { /* best-effort */ } }, 120);
+    });
+  }
 
   // Fit after an async tab fill (Validation / Needs attention load their bodies
   // after the brief renders), but only when that tab is the one on screen.
@@ -13805,6 +14124,12 @@
     if (_invOverviewCollapsed()) {                  // expand implies "show it"
       try { localStorage.setItem('inv-overview-collapsed', '0'); } catch (e) { /* ignore */ }
       _applyInvOverviewState();
+    }
+    // Figures already fills the panel; it has no taller "whole tab" to grow to, so
+    // keep the fill fit rather than dropping to a content height the iframe lacks.
+    var _figP = intro.querySelector('.inv-brief-panel[data-panel="figures"]');
+    if (_figP && _figP.style.display !== 'none') {
+      intro._invExpandedFull = false; _autofitInvIntro(); _syncInvIntroExpandBtn(); return;
     }
     if (intro._invExpandedFull) {
       intro._invExpandedFull = false;               // back to the capped per-tab fit
@@ -14376,6 +14701,13 @@
 
   function _renderInvestigationDag(studies, chainsBySlug, studyEdges) {
     _lastDagArgs = [studies, chainsBySlug, studyEdges];
+    // Client-side archive filter. Live default already omits archived rows
+    // (server-filtered); this is the filter that makes the OFFLINE snapshot work:
+    // the published detail JSON bakes archived rows (tagged), and this hides them
+    // unless the "Archived" toggle is on — no refetch needed.
+    if (!_dagShowArchived) {
+      studies = (studies || []).filter(function (s) { return !(s && s.archived); });
+    }
     // Assigned to _layoutAndDraw below; each card's expand toggle calls it to
     // re-measure + re-stack its column after the card grows/shrinks.
     var _relayoutDag = null;
@@ -14782,6 +15114,14 @@
         }
       };
       node.dataset.headColor = headColor;    // card's top accent
+      // Per-investigation archive: grey a shown-archived node. The Archive/Restore
+      // ACTION lives on the Study panel header (open the study) and in the toolbar
+      // "Archived (N)" list — not on the node, where it overlapped the status/verdict
+      // badges.
+      if (s.archived) {
+        node.classList.add('iset-dag-node-archived');
+        node.style.opacity = '0.55';
+      }
       nodesHost.appendChild(node);
       // Wire the pull-or-compute buttons (stopPropagation so the card's own
       // click-to-open handler doesn't also fire).
@@ -15338,12 +15678,22 @@
   }
   window._updateBothCollapsed = _updateBothCollapsed;
   function _aigCollapseInline() {
+    // The graph now lives in its own dockable VIEW (graph-panel.js); "collapse" =
+    // close that panel. Fall back to the old inline collapse only if the panel is
+    // unavailable.
+    if (window.GraphPanel) { try { window.GraphPanel.close(); } catch (e) { /* ignore */ } _aigSyncGraphToggle(); return; }
     var fs = document.getElementById('investigation-dag-fs');
     if (fs) fs.classList.add('aig-collapsed');
     _aigSyncGraphToggle();
     _updateBothCollapsed();
   }
   function _aigExpandInline() {
+    // "Expand" = open the graph VIEW panel (which relayouts + fits on open).
+    if (window.GraphPanel) {
+      try { window.GraphPanel.open(); if (window.GraphPanel.relayout) window.GraphPanel.relayout(); } catch (e) { /* ignore */ }
+      _aigSyncGraphToggle();
+      return;
+    }
     var fs = document.getElementById('investigation-dag-fs');
     if (fs) fs.classList.remove('aig-collapsed');
     _updateBothCollapsed();
@@ -15361,6 +15711,8 @@
   // either by the collapsed class OR by having zero height (no study / fresh
   // render before auto-fill), so judge by real visibility, not just the class.
   function _aigGraphShown() {
+    // Shown = the graph VIEW panel is open.
+    if (window.GraphPanel) { try { return window.GraphPanel.isOpen(); } catch (e) { return false; } }
     var fs = document.getElementById('investigation-dag-fs');
     if (!fs || fs.classList.contains('aig-collapsed')) return false;
     var sh = document.getElementById('investigation-dag-shell');
@@ -16537,13 +16889,21 @@
       _notify('Figures download failed: ' + e, { danger: true });
     });
   };
+  // A study launch states where the run-target chip (composite-card.js) says runs go, when this page drew one: the
+  // server refuses it if they no longer go there (lib/study_runs._refuse_another_target).
+  function _vivWithRunTarget(body) {
+    var t = typeof window._expectedRunTarget === 'function' ? window._expectedRunTarget() : null;
+    if (t) body.run_target = t;
+    return body;
+  }
+  window._vivWithRunTarget = _vivWithRunTarget;
   // ▶ run — launch a study's CURRENT baseline spec as a new run (live only).
   window._vivRunStudyFromRow = function (ev, slug) {
     if (ev) ev.stopPropagation();
     if ((window.__DASH_CONFIG__ || {}).mode === 'snapshot') return;
     _confirmGate("Run this study's current baseline spec as a new run?").then(function (_ok) {
       if (!_ok) return;
-      apiFetch('POST', '/api/study-run-baseline', {study: slug}).then(function (r) { return r.json(); }).then(function (j) {
+      apiFetch('POST', '/api/study-run-baseline', _vivWithRunTarget({study: slug})).then(function (r) { return r.json(); }).then(function (j) {
         var id = j && (j.run_id || j.simulation_id);
         var msg = id ? ('Run launched — ' + id) : ('Run: ' + ((j && j.error) || 'done'));
         if (typeof _showToast === 'function') _showToast(msg); else alert(msg);
@@ -20260,7 +20620,7 @@
     var detail = document.getElementById('investigation-detail');
     var btn = detail.querySelector('button.action-btn');
     if (btn) { btn.disabled = true; btn.textContent = 'Running…'; }
-    apiFetch('POST', '/api/investigation-run', {name: name}).then(function(r) { return r.json().then(function(j) { return [r.ok, j, r.status]; }); })
+    apiFetch('POST', '/api/investigation-run', (window._vivWithRunTarget || function (b) { return b; })({name: name})).then(function(r) { return r.json().then(function(j) { return [r.ok, j, r.status]; }); })
       .then(function(parts) {
         var ok = parts[0], j = parts[1], code = parts[2];
         // §A5: a v3 investigation is now delegated server-side to the SAME
